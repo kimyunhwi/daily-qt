@@ -2,9 +2,14 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex, nofollow">
 <meta name="theme-color" content="#FFFFFF">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="데일리 QT">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
 <title>데일리 QT</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231B5E4F'/%3E%3Cpath d='M9 8h14v17l-7-5-7 5z' fill='white'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700&family=Noto+Serif+KR:wght@500;700&display=swap">
@@ -308,11 +313,26 @@ function route() {
   if (v === 'read' && d !== route.last) tab = 0; route.last = d;
   nav(v === 'read' ? 'today' : v); (views[v] || viewToday)(); scrollTo(0, 0);
 }
+let loaded = '', busy = false;
+async function refresh() {
+  const day = today(), r = await Promise.all(['schedule.json', 'guides.json', 'passages.enc.json'].map(load));
+  schedule = r[0] || schedule; guides = r[1] || guides; box = r[2] || box;
+  if (conf.code) await unlock(conf.code);
+  if (r[0]) loaded = day;
+}
+// 홈 화면 앱은 새로고침 버튼이 없으므로, 다시 열었을 때 날짜가 바뀌었거나 오늘 본문이 없으면 새로 받는다
+document.addEventListener('visibilitychange', async () => {
+  if (document.visibilityState !== 'visible' || busy) return;
+  const newDay = loaded !== today();
+  if (!newDay && (!passages || passages[today()])) return;
+  busy = true;
+  try { await refresh(); } finally { busy = false; }
+  if (/^(TEXTAREA|INPUT)$/.test(document.activeElement?.tagName)) return;
+  if (newDay && location.hash && location.hash !== '#/today') location.hash = '#/today'; else route();
+});
 (async () => {
   app.innerHTML = '<p class="mut">불러오는 중</p>';
-  const r = await Promise.all(['schedule.json', 'guides.json', 'passages.enc.json'].map(load));
-  schedule = r[0] || {}; guides = r[1] || {}; box = r[2];
-  if (conf.code) await unlock(conf.code);
+  await refresh();
   addEventListener('hashchange', route); route();
 })();
 </script>
