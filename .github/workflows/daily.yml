@@ -2,9 +2,14 @@ name: 오늘의 본문 가져오기
 
 on:
   schedule:
-    # 한국 시간 오전 5:10, 실패에 대비해 6:40에 한 번 더 (이미 받았으면 건너뜀)
-    - cron: "10 20 * * *"
-    - cron: "40 21 * * *"
+    # 한국 시간 0:23, 1:53, 3:23, 4:53, 6:23, 8:23. 이미 받은 날은 요청하지 않고 끝난다.
+    # GitHub 예약은 보통 40분쯤, 길게는 몇 시간 늦으므로 새벽 일찍 시작한다.
+    - cron: "23 15 * * *"
+    - cron: "53 16 * * *"
+    - cron: "23 18 * * *"
+    - cron: "53 19 * * *"
+    - cron: "23 21 * * *"
+    - cron: "23 23 * * *"
   workflow_dispatch:
     inputs:
       qt_date:
@@ -15,13 +20,18 @@ on:
 permissions:
   contents: write
 
+# 한 번에 하나만 실행해 같은 본문을 두 번 요청하지 않는다
 concurrency: daily-qt
 
 jobs:
   fetch:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
+      # 앞 실행을 기다리는 동안 본문이 저장될 수 있으므로, 예약된 때가 아니라 지금의 main을 받는다
       - uses: actions/checkout@v4
+        with:
+          ref: main
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -39,7 +49,13 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add data
-          git diff --staged --quiet || (git commit -m "본문 업데이트" && git push)
+          if git diff --staged --quiet; then echo "새로 저장할 본문이 없습니다"; exit 0; fi
+          git commit -m "본문 업데이트"
+          git pull --rebase origin main
+          git push origin HEAD:main
       - name: 실패 알림
         if: steps.fetch.outcome == 'failure'
-        run: exit 1
+        # 새벽에는 본문이 아직 공개되지 않았을 수 있으므로 다음 예약에 맡기고, 6시부터 실패로 알린다
+        run: |
+          if [ "$(TZ=KST-9 date +%-H)" -lt 6 ]; then echo "::warning::본문을 받지 못했습니다. 다음 예약 때 다시 시도합니다"; exit 0; fi
+          exit 1
