@@ -45,6 +45,10 @@ nav.main{position:fixed;inset:auto 0 0;background:var(--bg);border-top:1px solid
 nav.main a{min-height:64px;display:flex;align-items:center;justify-content:center;font-size:15px;color:var(--mut);text-decoration:none}
 nav.main a[aria-current]{color:var(--acc);font-weight:700}
 .brand{display:none}
+.plan{max-width:1120px;margin:0 auto;padding:16px 24px 0;display:flex;gap:8px}
+.plan button{min-height:44px;padding:0 16px;border:1px solid var(--line);border-radius:22px;background:none;color:var(--mut);font-size:15px}
+.plan button[aria-pressed=true]{border-color:var(--acc);color:var(--acc);font-weight:700}
+.plan+.wrap{padding-top:20px}
 .big{font-size:72px;line-height:.9;font-weight:700;letter-spacing:-.04em;color:var(--acc)}
 .week,.cal{display:grid;grid-template-columns:repeat(7,1fr);text-align:center;row-gap:6px}
 .week span,.cal span{font-size:13px;color:var(--mut)}
@@ -84,6 +88,8 @@ body{padding:73px 0 0}
 nav.main{inset:0 0 auto;border:0;border-bottom:1px solid var(--line);display:flex;gap:32px;padding:0 max(24px,calc((100vw - 1072px)/2));height:73px}
 .brand{display:flex;align-items:center;margin-right:auto;font-weight:700;font-size:17px}
 .wrap{padding:44px 24px 72px}
+.plan{padding-top:28px}
+.plan+.wrap{padding-top:28px}
 .two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:64px;align-items:start}
 .home{grid-template-columns:minmax(0,1fr) 360px}
 .big{font-size:120px}
@@ -92,6 +98,7 @@ nav.main{inset:0 0 auto;border:0;border-bottom:1px solid var(--line);display:fle
 </head>
 <body>
 <nav class="main" aria-label="주 메뉴"></nav>
+<div class="plan" id="plan" role="group" aria-label="본문 일정 고르기"></div>
 <main class="wrap" id="app" tabindex="-1" style="outline:0"></main>
 <script>
 'use strict';
@@ -105,8 +112,13 @@ const store = {
   get(k, d) { try { return JSON.parse(localStorage.getItem('qt.' + k)) ?? d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem('qt.' + k, JSON.stringify(v)); return true; } catch { return false; } },
 };
-let journal = store.get('journal', {});
-let conf = { size: 1, dark: false, code: '', ...store.get('conf', {}) };
+let conf = { size: 1, dark: false, code: '', plan: 'life', ...store.get('conf', {}) };
+// 본문 일정마다 자료와 묵상 기록을 따로 둔다. 'journal'은 처음부터 쓰던 생명의삶 기록이므로 이름을 바꾸지 않는다
+const PLANS = { life: { name: '생명의삶', key: 'journal' }, daily: { name: '매일성경', key: 'journalDaily' } };
+let plan = Object.hasOwn(PLANS, conf.plan) ? conf.plan : 'life';
+const books = Object.fromEntries(Object.entries(PLANS).map(([p, x]) => [p, store.get(x.key, {})]));
+let journal = books[plan];
+const saveJournal = (p = plan) => store.set(PLANS[p].key, books[p]);
 const saveConf = () => { store.set('conf', conf); paint(); };
 function paint() {
   document.documentElement.toggleAttribute('data-dark', conf.dark);
@@ -124,17 +136,19 @@ const written = (j) => !!j && FIELDS.some(([k]) => (j[k] || '').trim());
 
 /* ---------- 자료 ---------- */
 let schedule = {}, guides = {}, box = null, passages = null;
+const data = { life: {}, daily: {} };
+// 잠긴 본문을 하나라도 열면 true
+const unlock = async (code) => (await Promise.all(Object.values(data).map(async (x) => { const t = await decrypt(x.box, code); if (t) x.passages = t; return !!t; }))).some(Boolean);
 const load = (f) => fetch('data/' + f, { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
 const bytes = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
-async function unlock(code) {
-  if (!box || !code) return false;
+async function decrypt(box, code) {
+  if (!box || !code) return null;
   try {
     const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(code), 'PBKDF2', false, ['deriveKey']);
     const key = await crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt: bytes(box.salt), iterations: box.iter }, base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
     const raw = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes(box.iv) }, key, bytes(box.data));
-    passages = JSON.parse(new TextDecoder().decode(raw));
-    return true;
-  } catch { return false; }
+    return JSON.parse(new TextDecoder().decode(raw));
+  } catch { return null; }
 }
 function bibleLink(ref) {
   const m = /^(\S+) (\d+):(\d+)(?:~(?:(\d+):)?(\d+))?$/.exec(ref || '');
@@ -142,7 +156,14 @@ function bibleLink(ref) {
   return b ? `https://bible.bskorea.or.kr/bible/NKRV/${b}.${m[2]}.${m[3]}-${b}.${m[4] || m[2]}.${m[5] || m[3]}` : 'https://bible.bskorea.or.kr/bible';
 }
 
+function usePlan(p) {
+  plan = p; journal = books[p]; schedule = data[p].schedule || {}; guides = data[p].guides || {}; box = data[p].box || null; passages = data[p].passages || null;
+  document.querySelectorAll('#plan button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.p === p));
+}
+
 /* ---------- 화면 ---------- */
+$('#plan').innerHTML = Object.entries(PLANS).map(([p, x]) => `<button data-p="${p}">${x.name}</button>`).join('');
+$('#plan').onclick = (e) => { const p = e.target.dataset.p; if (!p || p === plan) return; conf.plan = p; saveConf(); usePlan(p); route(); };
 const app = $('#app');
 const TABS = [['today', '오늘'], ['calendar', '일정'], ['records', '기록'], ['groups', '나눔'], ['settings', '설정']];
 function nav(cur) {
@@ -180,11 +201,13 @@ function viewRead(d) {
 function word(d) {
   const el = $('#word'), p = passages?.[d], link = `<a class="link" href="${bibleLink(schedule[d])}" target="_blank" rel="noopener">대한성서공회에서 읽기</a>`;
   if (!p) {
-    if (box && !passages) {
+    if (!schedule[d]) el.innerHTML = '<div class="box tight"><p>이 날의 본문 일정이 아직 없습니다.</p></div>';
+    else if (box && !passages) {
       el.innerHTML = `<form class="box tight"><label for="code">모임 코드</label><p class="mut">본문은 모임 안에서만 볼 수 있습니다. 받은 코드를 한 번만 넣으면 이 기기에 저장됩니다.</p><input id="code" type="password" autocomplete="off"><button class="btn">본문 열기</button><p role="status" class="mut"></p>${link}</form>`;
       $('form', el).onsubmit = async (e) => {
         e.preventDefault(); const c = $('#code').value.trim(); $('[role=status]', el).textContent = '확인하는 중';
-        if (await unlock(c)) { conf.code = c; saveConf(); word(d); } else $('[role=status]', el).textContent = '코드가 맞지 않습니다. 다시 확인해 주세요.';
+        if (await unlock(c)) { conf.code = c; saveConf(); usePlan(plan); }
+        if (passages) word(d); else $('[role=status]', el).textContent = '코드가 맞지 않습니다. 다시 확인해 주세요.';
       };
     } else el.innerHTML = `<div class="box tight"><p>${d > today() ? '이 날 본문은 당일 아침에 올라옵니다.' : '이 날 본문은 저장되어 있지 않습니다. 아래에서 읽고 묵상을 이어서 쓸 수 있습니다.'}</p>${link}</div>`;
     return;
@@ -208,7 +231,7 @@ function word(d) {
       if (hl.delete(id)) j.verse = (j.verse || '').split('\n').filter((x) => x !== line).join('\n');
       else { hl.add(id); j.verse = [j.verse, line].filter(Boolean).join('\n'); }
       j.hl = [...hl]; row.classList.toggle('hl', hl.has(id)); t.setAttribute('aria-pressed', hl.has(id));
-      store.set('journal', journal); if (tab === 1) note(d);
+      saveJournal(); if (tab === 1) note(d);
     };
     t.onclick = flip; t.onkeydown = (e) => { if (e.target === t && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); flip(); } };
   });
@@ -223,7 +246,7 @@ function guide(d) {
   ${g.diff.length ? `<section class="rule tight"><h2>해석이 나뉘는 곳</h2>${g.diff.map((x) => `<p><strong>${esc(x.t)}</strong><br>${esc(x.d)}</p>`).join('')}</section>` : ''}
   <section class="rule tight"><h2>오늘의 기도</h2><p class="serif">${esc(g.prayer)}</p></section>
   <div class="row rule"><span class="mut">해설과 기도문은 AI가 작성했습니다</span><button class="link" id="err">틀린 내용 알리기</button></div></div>`;
-  $('#err').onclick = () => share(`[해설 오류] ${say(d)} ${schedule[d]}\n어느 부분: \n내용: `, $('#err'));
+  $('#err').onclick = () => share(`[해설 오류] ${PLANS[plan].name} ${say(d)} ${schedule[d]}\n어느 부분: \n내용: `, $('#err'));
 }
 
 async function share(text, b) {
@@ -240,9 +263,9 @@ function note(d) {
   <button class="btn" id="done">${j.done ? '묵상을 마쳤습니다' : '묵상 마치기'}</button><a class="link" href="#/groups/${d}">지인과 나누기</a></div>`;
   el.querySelectorAll('textarea').forEach((t) => (t.oninput = () => {
     (journal[d] ||= {})[t.dataset.k] = t.value; const s = $('[role=status]', el); s.textContent = '저장하는 중'; clearTimeout(timer);
-    const ok = store.set('journal', journal); timer = setTimeout(() => (s.textContent = ok ? '저장했습니다' : '저장하지 못했습니다. 내용을 복사해 두세요.'), 400);
+    const ok = saveJournal(); timer = setTimeout(() => (s.textContent = ok ? '저장했습니다' : '저장하지 못했습니다. 내용을 복사해 두세요.'), 400);
   }));
-  $('#done').onclick = () => { const x = (journal[d] ||= {}); x.done = !x.done; store.set('journal', journal); $('#done').textContent = x.done ? '묵상을 마쳤습니다' : '묵상 마치기'; };
+  $('#done').onclick = () => { const x = (journal[d] ||= {}); x.done = !x.done; saveJournal(); $('#done').textContent = x.done ? '묵상을 마쳤습니다' : '묵상 마치기'; };
 }
 
 let month, pick;
@@ -276,7 +299,7 @@ function viewGroups(d = today()) {
   app.innerHTML = `<div class="stack" style="max-width:640px"><div><h1>지인과 나누기</h1><p class="mut">${say(d)} ${esc(schedule[d] || '')}</p></div>
   ${has.length ? `<p>보낼 내용을 고르세요. 고르지 않은 내용은 나만 볼 수 있습니다.</p><div>${has.map(([k, l], i) => `<label style="display:flex;gap:12px;align-items:center;min-height:48px;font-weight:500"><input type="checkbox" value="${k}" ${i ? '' : 'checked'} style="width:20px;height:20px;accent-color:#1b5e4f">${l}</label>`).join('')}</div><div class="box"><p id="prev" style="white-space:pre-line"></p></div><button class="btn" id="send">카카오톡 등으로 보내기</button>` : `<p>아직 쓴 묵상이 없습니다.</p><a class="btn" href="#/read/${d}">묵상 쓰러 가기</a>`}</div>`;
   if (!has.length) return;
-  const text = () => `${say(d)} ${schedule[d] || ''}\n` + has.filter(([k]) => $(`input[value=${k}]`).checked).map(([k, l]) => `\n[${l}]\n${j[k].trim()}\n`).join('');
+  const text = () => `${PLANS[plan].name} ${say(d)} ${schedule[d] || ''}\n` + has.filter(([k]) => $(`input[value=${k}]`).checked).map(([k, l]) => `\n[${l}]\n${j[k].trim()}\n`).join('');
   const draw = () => { $('#prev').textContent = text(); $('#send').disabled = !$('input:checked'); };
   app.querySelectorAll('input').forEach((x) => (x.onchange = draw)); $('#send').onclick = (e) => share(text(), e.target); draw();
 }
@@ -288,36 +311,42 @@ function viewSettings() {
   <section class="rule tight"><h2>모임 코드</h2><p class="mut">${passages ? '이 기기에 코드가 저장되어 있습니다' : '말씀 화면에서 코드를 넣으면 본문이 열립니다'}</p>${conf.code ? '<button class="link" id="lock" style="align-self:flex-start">이 기기에서 코드 지우기</button>' : ''}</section>
   <section class="rule tight"><h2>내 기록</h2><p>묵상과 기도는 이 기기의 브라우저에만 저장됩니다. 서버나 AI로 보내지 않습니다. 브라우저 데이터를 지우면 사라지니 가끔 내려받아 두세요.</p>
   <button class="btn line" id="exp">기록 내려받기</button><button class="btn line" id="imp">내려받은 기록 불러오기</button><input type="file" id="file" accept="application/json" hidden><button class="btn red" id="del">모든 기록 삭제</button><p role="status" class="mut" id="msg"></p></section>
-  <section class="rule tight"><h2>안내</h2><p class="mut">교회 지인끼리 쓰는 묵상 앱입니다. 생명의삶 공식 서비스가 아니며, 본문 일정은 두란노서원 생명의삶을 따릅니다. 성경전서 개역개정의 저작권은 대한성서공회에 있습니다. 해설과 기도문은 AI가 작성했습니다.</p></section></div>`;
+  <section class="rule tight"><h2>안내</h2><p class="mut">교회 지인끼리 쓰는 묵상 앱입니다. 본문 일정은 두란노서원 생명의삶과 성서유니온 매일성경을 따르며, 두 곳의 공식 서비스가 아닙니다. 성경전서 개역개정의 저작권은 대한성서공회에 있습니다. 해설과 기도문은 AI가 작성했습니다.</p></section></div>`;
   app.querySelectorAll('.sizes button').forEach((b, i) => (b.onclick = () => { conf.size = i; saveConf(); viewSettings(); }));
   $('#dark').onclick = () => { conf.dark = !conf.dark; saveConf(); $('#dark').setAttribute('aria-checked', conf.dark); };
-  if ($('#lock')) $('#lock').onclick = () => { conf.code = ''; passages = null; saveConf(); viewSettings(); };
+  if ($('#lock')) $('#lock').onclick = () => { conf.code = ''; for (const x of Object.values(data)) x.passages = null; usePlan(plan); saveConf(); viewSettings(); };
   const msg = (t) => ($('#msg').textContent = t);
-  $('#exp').onclick = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify({ app: 'daily-qt', journal }, null, 1)], { type: 'application/json' })); a.download = `daily-qt-${today()}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1e3); msg('기록 파일을 내려받았습니다'); };
+  $('#exp').onclick = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify({ app: 'daily-qt', ...Object.fromEntries(Object.entries(PLANS).map(([p, x]) => [x.key, books[p]])) }, null, 1)], { type: 'application/json' })); a.download = `daily-qt-${today()}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1e3); msg('기록 파일을 내려받았습니다'); };
   $('#imp').onclick = () => $('#file').click();
   $('#file').onchange = async (e) => {
     try {
       const x = JSON.parse(await e.target.files[0].text()); if (x.app !== 'daily-qt' || typeof x.journal !== 'object') throw 0;
-      const add = Object.entries(x.journal).filter(([d, v]) => /^\d{4}-\d\d-\d\d$/.test(d) && v && typeof v === 'object' && !written(journal[d]));
-      for (const [d, v] of add) { const c = { done: !!v.done, hl: Array.isArray(v.hl) ? v.hl.map(String) : [] }; FIELDS.forEach(([k]) => { if (typeof v[k] === 'string') c[k] = v[k]; }); journal[d] = c; }
-      msg(store.set('journal', journal) ? `${add.length}일의 기록을 불러왔습니다. 이미 있던 기록은 그대로 두었습니다.` : '저장 공간이 부족합니다');
+      let n = 0, ok = true;
+      for (const [p, { key }] of Object.entries(PLANS)) {
+        const add = Object.entries(x[key] || {}).filter(([d, v]) => /^\d{4}-\d\d-\d\d$/.test(d) && v && typeof v === 'object' && !written(books[p][d]));
+        for (const [d, v] of add) { const c = { done: !!v.done, hl: Array.isArray(v.hl) ? v.hl.map(String) : [] }; FIELDS.forEach(([k]) => { if (typeof v[k] === 'string') c[k] = v[k]; }); books[p][d] = c; }
+        n += add.length; ok = saveJournal(p) && ok;
+      }
+      msg(ok ? `${n}일의 기록을 불러왔습니다. 이미 있던 기록은 그대로 두었습니다.` : '저장 공간이 부족합니다');
     } catch { msg('이 앱에서 내려받은 파일이 아닙니다'); }
   };
   let sure = false;
-  $('#del').onclick = () => { if (!sure) { sure = true; $('#del').textContent = '한 번 더 누르면 삭제됩니다'; msg('삭제하면 되돌릴 수 없습니다'); return; } journal = {}; store.set('journal', journal); viewSettings(); $('#msg').textContent = '모든 기록을 삭제했습니다'; };
+  $('#del').onclick = () => { if (!sure) { sure = true; $('#del').textContent = '한 번 더 누르면 삭제됩니다'; msg('생명의삶과 매일성경 기록이 모두 사라지며, 되돌릴 수 없습니다'); return; } for (const p in PLANS) { books[p] = {}; saveJournal(p); } journal = books[plan]; viewSettings(); $('#msg').textContent = '모든 기록을 삭제했습니다'; };
 }
 
 function route() {
   const [, v = 'today', arg] = location.hash.split('/'), d = /^\d{4}-\d\d-\d\d$/.test(arg || '') ? arg : undefined;
   const views = { today: viewToday, read: () => viewRead(d || today()), calendar: viewCalendar, records: viewRecords, groups: () => viewGroups(d), settings: viewSettings };
   if (v === 'read' && d !== route.last) tab = 0; route.last = d;
+  $('#plan').hidden = v === 'settings';
   nav(v === 'read' ? 'today' : v); (views[v] || viewToday)(); scrollTo(0, 0);
 }
 let loaded = '', busy = false;
 async function refresh() {
-  const day = today(), r = await Promise.all(['schedule.json', 'guides.json', 'passages.enc.json'].map(load));
-  schedule = r[0] || schedule; guides = r[1] || guides; box = r[2] || box;
+  const day = today(), r = await Promise.all(['schedule.json', 'guides.json', 'passages.enc.json', 'daily/schedule.json', 'daily/guides.json', 'daily/passages.enc.json'].map(load));
+  Object.values(data).forEach((x, i) => { ['schedule', 'guides', 'box'].forEach((k, n) => { x[k] = r[i * 3 + n] || x[k]; }); });
   if (conf.code) await unlock(conf.code);
+  usePlan(plan);
   if (r[0]) loaded = day;
 }
 // 홈 화면 앱은 새로고침 버튼이 없으므로, 다시 열었을 때 날짜가 바뀌었거나 오늘 본문이 없으면 새로 받는다
